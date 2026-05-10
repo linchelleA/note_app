@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { extractFirstSentence } from './lib/summary'
-import { loadMessages, saveMessages } from './lib/storage'
+import { createMessage, fetchMessages } from './lib/messages'
 
 function formatTime(iso) {
   try {
@@ -66,7 +66,9 @@ function SendIcon({ className }) {
 }
 
 export default function App() {
-  const [messages, setMessages] = useState(() => loadMessages())
+  const [messages, setMessages] = useState([])
+  const [isLoading, setIsLoading] = useState(true)
+  const [errorMessage, setErrorMessage] = useState('')
   const [draft, setDraft] = useState('')
   const [searchOpen, setSearchOpen] = useState(false)
   const [query, setQuery] = useState('')
@@ -75,8 +77,29 @@ export default function App() {
   const composerRef = useRef(null)
 
   useEffect(() => {
-    saveMessages(messages)
-  }, [messages])
+    let isActive = true
+
+    async function load() {
+      try {
+        const rows = await fetchMessages()
+        if (!isActive) return
+        setMessages(rows)
+      } catch {
+        if (!isActive) return
+        setErrorMessage('Unable to load messages from Supabase.')
+      } finally {
+        if (isActive) {
+          setIsLoading(false)
+        }
+      }
+    }
+
+    load()
+
+    return () => {
+      isActive = false
+    }
+  }, [])
 
   useEffect(() => {
     if (!searchOpen) return
@@ -98,18 +121,24 @@ export default function App() {
     return list.filter((m) => m.content.toLowerCase().includes(q))
   }, [messages, query])
 
-  const submit = useCallback(() => {
+  const submit = useCallback(async () => {
     const content = draft.trim()
     if (!content) return
-    const msg = {
+    const pendingMessage = {
       id: crypto.randomUUID(),
       content,
       summary: extractFirstSentence(content),
       createdAt: new Date().toISOString(),
     }
-    setMessages((prev) => [...prev, msg])
-    setDraft('')
-    composerRef.current?.focus()
+    try {
+      const saved = await createMessage(pendingMessage)
+      setMessages((prev) => [saved, ...prev])
+      setDraft('')
+      setErrorMessage('')
+      composerRef.current?.focus()
+    } catch {
+      setErrorMessage('Unable to save message to Supabase.')
+    }
   }, [draft])
 
   useEffect(() => {
@@ -165,7 +194,13 @@ export default function App() {
       )}
 
       <main className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
-        {filtered.length === 0 ? (
+        {errorMessage ? (
+          <p className="mt-12 text-center text-sm text-red-600">{errorMessage}</p>
+        ) : isLoading ? (
+          <p className="mt-12 text-center text-sm text-neutral-500">
+            Loading messages...
+          </p>
+        ) : filtered.length === 0 ? (
           <p className="mt-12 text-center text-sm text-neutral-500">
             {messages.length === 0
               ? 'Capture a thought below. It will show up here.'
